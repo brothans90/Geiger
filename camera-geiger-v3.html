@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"/>
+<title>Camera Geiger v3</title>
+<style>
+:root{--leather:#0a0a0a;--leather-hi:#161616;--red:#ff2b2b;--shadow:rgba(0,0,0,.6);}
+body{margin:0;background:#000;color:#ddd;font-family:-apple-system,system-ui,sans-serif;}
+.wrap{display:flex;justify-content:center;padding:10px;}
+.panel{width:min(980px,100%);display:grid;grid-template-columns:80px 1fr;gap:12px;padding:16px;border-radius:20px;
+background:repeating-linear-gradient(135deg,var(--leather),var(--leather) 6px,#050505 6px,#050505 12px);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.6);}
+.title{grid-column:1/-1;background:linear-gradient(to bottom,var(--leather-hi),var(--leather));border-radius:12px;padding:8px 12px;color:#eee;}
+.cam-wrap{grid-column:2/-1;background:#000;border-radius:14px;position:relative;aspect-ratio:16/9;overflow:hidden;}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;}
+.controls{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+.ctrl{background:linear-gradient(to bottom,#1b1b1b,#0d0d0d);border:1px solid #111;border-radius:8px;padding:6px 10px;color:#eee;font-size:13px;}
+.ctrl select,.ctrl input[type=range]{background:#000;color:#eee;border:none;border-radius:4px;padding:2px 4px;}
+.gauges{grid-column:2/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.gauge{background:linear-gradient(to bottom,var(--leather-hi),var(--leather));border-radius:14px;padding:8px;}
+canvas.gauge-canvas{width:100%;height:150px;}
+.digital{grid-column:2/-1;background:#080808;border-radius:14px;padding:8px 14px;display:flex;justify-content:space-between;}
+.seg{font-family:monospace;font-weight:bold;font-size:32px;color:var(--red);text-shadow:0 0 6px rgba(255,0,0,.4);}
+.unit{margin-left:4px;opacity:.8;}
+.note{grid-column:1/-1;font-size:12px;opacity:.7;}
+</style>
+</head>
+<body>
+<div class="wrap"><div class="panel">
+<div class="title"><h2>Camera Geiger v3</h2></div>
+<div class="cam-wrap"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+<div class="controls">
+  <button id="btnStart" class="ctrl">Kamera starten</button>
+  <label class="ctrl">Kamera:<select id="camSelect"><option value="environment">Rück</option><option value="user">Front</option></select></label>
+  <label class="ctrl">Intervall:<select id="intervalSelect"><option value="500">0.5s</option><option value="1000" selected>1s</option><option value="2000">2s</option><option value="3000">3s</option><option value="5000">5s</option></select></label>
+  <label class="ctrl">Persistenz:<select id="persistSelect"><option value="1000">1s</option><option value="5000">5s</option><option value="10000">10s</option><option value="30000">30s</option><option value="60000" selected>60s</option></select></label>
+  <label class="ctrl">Faktor:<input type="range" id="factorSlider" min="0.001" max="0.01" step="0.0005" value="0.0035"></label>
+</div>
+<div class="gauges"><div class="gauge"><canvas class="gauge-canvas" id="gaugeCpm"></canvas></div><div class="gauge"><canvas class="gauge-canvas" id="gaugeDose"></canvas></div></div>
+<div class="digital"><div><span class="seg" id="cpmSeg">000</span><span class="unit">CPM</span></div><div><span class="seg" id="usvSeg">0.000</span><span class="unit">µSv/h</span></div></div>
+<div class="note">⚠️ Demo, kein Messgerät. Jeder Blitz erzeugt einen klassischen Klick.</div>
+</div></div>
+<audio id="clickSound"><source src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQAAADMzMzMzMzMzMzMzMzMzMzMzMzMzMzMz" type="audio/wav"></audio>
+<script>
+const video=document.getElementById('video'),overlay=document.getElementById('overlay'),ctx=overlay.getContext('2d',{willReadFrequently:true});
+let proc=document.createElement('canvas'),pctx=proc.getContext('2d',{willReadFrequently:true});
+let blips=[],lastFrame;let running=false;let updateInterval=1000,lastUpdate=0;let persist=60000;let factor=0.0035;
+const clickSound=document.getElementById('clickSound');
+async function startCam(){try{const facing=document.getElementById('camSelect').value;const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();resize();running=true;requestAnimationFrame(loop);}catch(e){alert(e);}}
+function resize(){overlay.width=overlay.clientWidth*devicePixelRatio;overlay.height=overlay.clientHeight*devicePixelRatio;proc.width=320;proc.height=Math.round(320*(overlay.height/overlay.width));}
+function detect(){if(!video.videoWidth)return 0;pctx.drawImage(video,0,0,proc.width,proc.height);const d=pctx.getImageData(0,0,proc.width,proc.height).data;const now=performance.now();let c=0;
+for(let i=0;i<d.length;i+=16){let lum=(d[i]+d[i+1]+d[i+2])/3;if(lum>38){if(lastFrame){let plum=(lastFrame[i]+lastFrame[i+1]+lastFrame[i+2])/3;if(plum>38)continue;}let p=i/4,x=(p%proc.width)/proc.width*overlay.width,y=Math.floor(p/proc.width)/proc.height*overlay.height;blips.push({x,y,t:now});clickSound.currentTime=0;clickSound.play();c++;}}blips=blips.filter(b=>now-b.t<=persist);lastFrame=d;return c;}
+function drawOverlay(){ctx.clearRect(0,0,overlay.width,overlay.height);const now=performance.now();for(const b of blips){let a=1-(now-b.t)/persist;ctx.globalAlpha=a;ctx.fillStyle="lime";ctx.beginPath();ctx.arc(b.x,b.y,3,0,6.28);ctx.fill();}ctx.globalAlpha=1;}
+function getCpm(){const now=performance.now();return blips.filter(b=>now-b.t<=60000).length;}
+function cpmToDose(c){return c*factor;}
+function drawGauge(cv,v,max,label){const c=cv.getContext('2d');const w=cv.width=cv.clientWidth*devicePixelRatio,h=cv.height=cv.clientHeight*devicePixelRatio;const cx=w/2,cy=h*0.9,r=Math.min(w,h*1.4)/2*0.9;c.clearRect(0,0,w,h);c.save();c.translate(cx,cy);const start=Math.PI,end=2*Math.PI;const t=Math.min(v/max,1),a=start+t*(end-start);c.strokeStyle="red";c.lineWidth=3;c.beginPath();c.moveTo(0,0);c.lineTo(Math.cos(a)*r*0.9,Math.sin(a)*r*0.9);c.stroke();c.restore();}
+function updateVals(){const c=getCpm(),d=cpmToDose(c);document.getElementById('cpmSeg').textContent=String(c).padStart(3,"0");document.getElementById('usvSeg').textContent=d.toFixed(3);drawGauge(document.getElementById('gaugeCpm'),c,Math.max(30,c+30),"CPM");drawGauge(document.getElementById('gaugeDose'),d,Math.max(0.3,d+0.3),"µSv/h");}
+function loop(){if(!running)return;detect();drawOverlay();const now=performance.now();if(now-lastUpdate>updateInterval){updateVals();lastUpdate=now;}requestAnimationFrame(loop);}
+document.getElementById('btnStart').onclick=startCam;
+document.getElementById('intervalSelect').onchange=e=>updateInterval=parseInt(e.target.value);
+document.getElementById('persistSelect').onchange=e=>persist=parseInt(e.target.value);
+document.getElementById('factorSlider').oninput=e=>factor=parseFloat(e.target.value);
+window.onresize=resize;
+</script>
+</body>
+</html>
